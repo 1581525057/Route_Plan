@@ -1,0 +1,24 @@
+# IDE
+.idea/
+.vscode/
+*.iml
+
+# Claude Code / Superpowers
+.claude/
+.superpowers/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+
+# 构建产物
+dist/
+build/
+*.spec
+
+# 生成的路径文件
+BR_PathGenerator/paths/
+
+# 编译后的exe（将通过Release发布）
+BR_PathGenerator/BR_PathGenerator.exe
