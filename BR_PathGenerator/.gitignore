@@ -3,3 +3,7 @@
 canvas_demo.py
 tk_demo.py
 /paths/
+/build/
+/dist/
+*.spec
+*.exe

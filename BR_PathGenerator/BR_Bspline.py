@@ -21,12 +21,12 @@ class BR_BSpline():
         myBSp.draw()
     """
 
-    def __init__(self, k, controlPoints, knots = []):
+    def __init__(self, k, controlPoints, knots = None):
         """ 创建并初始化B样条操作实例 """
         self.k = k
         self.cps = np.array(controlPoints)
         if(len(self.cps) < k-1): raise ValueError("控制点数目太少，应大于等于k-1")
-        auto_generate = True if len(knots) == 0 else False
+        auto_generate = knots is None or len(knots) == 0
         if auto_generate:  # 自动生成节点
             # 自动生成满足均布Clamped规则的节点
             knots_part1 = np.zeros(k)
@@ -45,9 +45,9 @@ class BR_BSpline():
         t: 曲线参数，取值范围务必为[0,1]。若为float型则返回对应坐标(x, y)，
            若为列表则返回坐标列表(x_list, y_list)
         """
-        if type(t) == float or type(t) == np.float64:
+        if isinstance(t, (float, np.floating)):
             return self._calculate(t)
-        elif (type(t) == list or type(t) == np.ndarray):
+        elif isinstance(t, (list, np.ndarray)):
             x = list()
             y = list()
             for item in t:
@@ -101,9 +101,9 @@ class BR_BSpline():
         t: 曲线参数，取值范围务必为[0,1]。若为float型则返回对应半径R[m]，
            若为列表则返回半径列表R_list
         """
-        if type(t) == float:
+        if isinstance(t, (float, np.floating)):
             return self._get_radius(t)
-        elif (type(t) == list or type(t) == np.ndarray):
+        elif isinstance(t, (list, np.ndarray)):
             R_list = list()
             for item in t:
                 R_list.append(self._get_radius(item))
@@ -133,7 +133,13 @@ class BR_BSpline():
         # 计算曲率半径和半径
         (x1, y1) = Bsp1(t)
         (x2, y2) = Bsp2(t)
-        K = (x1*y2 - y1*x2) / math.sqrt((x1**2 + y1**2)**3)
+        # 计算分母，若为零说明一阶导为零（尖点/停顿点），曲率半径为无穷大
+        denom = math.sqrt((x1**2 + y1**2)**3)
+        if denom == 0:
+            return float('inf')
+        K = (x1*y2 - y1*x2) / denom
+        if K == 0:
+            return float('inf')
         radius = 1/K
         return abs(radius)
 
@@ -148,7 +154,7 @@ class BR_BSpline():
         if t == 1: return self.cps[-1]
         # 正常情况↓
         knots = self.knots
-        tmpTbl = self._basicFuncTbl.T  # 为方便遍历，先转置，tmpTbl中的行为基函數表的列
+        tmpTbl = self._basicFuncTbl.copy().T  # 复制后转置，避免原地修改实例变量导致跨次调用残留旧值
         # 根据t更新基函数表
         for deg in range(len(tmpTbl)):
             if deg == 0:  # 基函数表第一列，计算0阶初始值
@@ -169,15 +175,14 @@ class BR_BSpline():
                         else: part2 = foo3/foo4
 
                         tmpTbl[deg][i] = part1 + part2
-                    except IndexError:  # 和最终计算无关的部分基函数表项，在try中会有knots[i+deg+1]越界，直接置为-1
-                        tmpTbl[deg][i] = -1
-        self._basicFuncTbl = tmpTbl.T  # 转置回去
-
+                    except IndexError:  # 和最终计算无关的部分基函数表项，在try中会有knots[i+deg+1]越界，直接置为0
+                        tmpTbl[deg][i] = 0
         # 根据基函数表计算分配权重，计算最终结果
         p = [0.,0.]
-        weight_sum = self._basicFuncTbl[:len(self.cps)].sum(0)[-1]  # 所有k阶基函数的和，用于权重归一化
+        result_tbl = tmpTbl.T  # 转置回原始布局
+        weight_sum = result_tbl[:len(self.cps)].sum(0)[-1]  # 所有k阶基函数的和，用于权重归一化
         for i in range(len(self.cps)):
-            p += self.cps[i] * self._basicFuncTbl[i][-1] / weight_sum  # 基函数表每行最后一列为该控制点的权重
+            p += self.cps[i] * result_tbl[i][-1] / weight_sum  # 基函数表每行最后一列为该控制点的权重
         return p
 
     def path_generate_dense(self, max_a, max_vel, slice_num=1000):
@@ -200,7 +205,7 @@ class BR_BSpline():
                 R = self._get_radius(t)
                 R = max(R, 50.0)  # 最小50mm半径
                 path_tbl[i][3] = R
-            except:
+            except (ValueError, ZeroDivisionError, FloatingPointError):
                 path_tbl[i][3] = 1e6  # 直线
 
             # 计算曲率速度限制: v = sqrt(a * R)

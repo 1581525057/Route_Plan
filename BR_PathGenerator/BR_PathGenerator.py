@@ -45,6 +45,7 @@ canvas_menu = None
 field_canvas_id = 0
 draggingCP_flag = False
 draggingCP_index = 0
+_last_drag_time = 0  # 上次拖拽重绘时间戳(ms)
 # B样条相关
 K = 3  # B样条阶数，默认取3
 max_acc = 0
@@ -302,7 +303,7 @@ def _draw_CP(x, y):
                                    x + CP_BoxSize / 2, y + CP_BoxSize / 2, fill="#FF4444", outline="#FF6666")
 
 
-def _draw_BSpinle():
+def _draw_BSpline():
     t_list = np.linspace(0, 1, 200)
     x_list, y_list = BSpline(t_list)
     _draw_circles(canvas, x_list, y_list, 1)
@@ -315,6 +316,10 @@ def _draw_circles(canvas, x_list, y_list, r):
 
 def _draw_chassis_size():
     # 在首末点处画底盘尺寸矩形
+    if len(ControlPoints) < 2:
+        return
+    if field_size[0] == 0 or field_size[1] == 0:
+        return
     rect_size_pix = [chassis_size[0] * CANVAS_WIDTH / field_size[0], chassis_size[1] * CANVAS_HEIGHT / field_size[1]]
     for i in [0, -1]:  # 首末点
         p = ControlPoints[i]
@@ -329,7 +334,7 @@ def update_canvas():
     if len(ControlPoints) == 0: return
     canvas.delete("all")
     field_canvas_id = canvas.create_image(CANVAS_WIDTH / 2, CANVAS_HEIGHT / 2, image=field)
-    _draw_BSpinle()
+    _draw_BSpline()
     for cp in ControlPoints:
         _draw_CP(cp[0], cp[1])
     _draw_chassis_size()
@@ -354,7 +359,7 @@ def onCanvasLeftButtonMove(event):
     """ 按下左键移动，若图片尺寸已确定，则显示x,y在图中的实际坐标
         以及若有控制点处于被拖动状态，则不断更新控制点、BSpline和canvas
     """
-    global ControlPoints, BSpline
+    global ControlPoints, BSpline, _last_drag_time
     if field_size[0] != 0 and field_size[1] != 0:
         cur_x = event.x * field_size[0] / CANVAS_WIDTH
         cur_y = event.y * field_size[1] / CANVAS_HEIGHT
@@ -364,8 +369,12 @@ def onCanvasLeftButtonMove(event):
     if draggingCP_flag == True:
         ControlPoints[draggingCP_index][0] = event.x  # 更新控制点
         ControlPoints[draggingCP_index][1] = event.y
-        BSpline = BR_BSpline(K, ControlPoints)  # 更新BSpline
-        update_canvas()  # 更新画布
+        # 防抖：限制重绘频率约30fps
+        now = event.time
+        if now - _last_drag_time >= 33:
+            _last_drag_time = now
+            BSpline = BR_BSpline(K, ControlPoints)  # 更新BSpline
+            update_canvas()  # 更新画布
 
 
 def onCanvasLeftButtonUp(event):
@@ -417,12 +426,18 @@ def onCanvasRightButtonUp(event):
 
 def onCanvasResize(event):
     """画布尺寸变化时，自适应缩放场地图片并重绘"""
-    global CANVAS_WIDTH, CANVAS_HEIGHT, field, field_canvas_id
+    global CANVAS_WIDTH, CANVAS_HEIGHT, field, field_canvas_id, ControlPoints
     new_w, new_h = event.width, event.height
     if new_w < 100 or new_h < 100:
         return
     if new_w == CANVAS_WIDTH and new_h == CANVAS_HEIGHT:
         return
+    # 计算缩放比例，重新映射控制点坐标
+    scale_x = new_w / CANVAS_WIDTH if CANVAS_WIDTH > 0 else 1.0
+    scale_y = new_h / CANVAS_HEIGHT if CANVAS_HEIGHT > 0 else 1.0
+    for cp in ControlPoints:
+        cp[0] *= scale_x
+        cp[1] *= scale_y
     CANVAS_WIDTH = new_w
     CANVAS_HEIGHT = new_h
     # 重新缩放场地图片
@@ -509,10 +524,13 @@ def fieldBtnCb():
 def fieldSizeBtnCb():
     """设定场地尺寸"""
     global field_size
-    if field_path == 'default.jpg': tk.messagebox.showinfo("提示", "请先选择场地图片");return
+    if field_path == resource_path("default.jpg"): tk.messagebox.showinfo("提示", "请先选择场地图片");return
     if field_size_x_entry.get() == "" or field_size_y_entry.get() == "": tk.messagebox.showinfo("提示",
                                                                                                 "请输入场地尺寸");return
-    field_size = [float(field_size_x_entry.get()), float(field_size_y_entry.get())]
+    try:
+        field_size = [float(field_size_x_entry.get()), float(field_size_y_entry.get())]
+    except ValueError:
+        tk.messagebox.showinfo("提示", "请输入有效的数字");return
     _show_status(f"场地尺寸已更新: {field_size[0]}mm x {field_size[1]}mm  |  按住左键可查看坐标")
     update_canvas()
 
@@ -522,20 +540,33 @@ def chassisSizeBtnCb():
     global chassis_size
     if chassis_size_x_entry.get() == "" or chassis_size_y_entry.get() == "": tk.messagebox.showinfo("提示",
                                                                                                     "请输入底盘尺寸");return
-    chassis_size = [float(chassis_size_x_entry.get()), float(chassis_size_y_entry.get())]
+    try:
+        chassis_size = [float(chassis_size_x_entry.get()), float(chassis_size_y_entry.get())]
+    except ValueError:
+        tk.messagebox.showinfo("提示", "请输入有效的数字");return
     _show_status(f"底盘尺寸已更新: {chassis_size[0]}mm x {chassis_size[1]}mm")
     update_canvas()
 
 
 def motionParamBtnCb():
     """运动参数回车确认"""
-    _show_status(f"运动参数已更新: a={max_acc_entry.get()}m/s², v={max_vel_entry.get()}m/s, 起角={start_theta_entry.get()}°, 止角={end_theta_entry.get()}°, 间距={points_gap_entry.get()}m")
+    global max_acc, max_vel
+    try:
+        max_acc = float(max_acc_entry.get())
+        max_vel = float(max_vel_entry.get())
+    except ValueError:
+        tk.messagebox.showinfo("提示", "请输入有效的数值")
+        return
+    _show_status(f"运动参数已更新: a={max_acc}m/s², v={max_vel}m/s, 起角={start_theta_entry.get()}°, 止角={end_theta_entry.get()}°, 间距={points_gap_entry.get()}m")
 
 
 def kBtnCb():
     """更新阶数"""
     global K, BSpline
-    K = int(k_entry.get())
+    try:
+        K = int(k_entry.get())
+    except ValueError:
+        tk.messagebox.showinfo("提示", "请输入有效的整数");return
     if len(ControlPoints) >= K - 1:
         BSpline = BR_BSpline(K, ControlPoints)
         update_canvas()
@@ -574,7 +605,8 @@ def calBtnCb():
     for point in path_tbl_org:
         if point[6] - path_tbl_sparse[-1][6] >= gap:
             path_tbl_sparse.append(point)
-    path_tbl_sparse.pop()  # 这里推出一个，为保证最后一个点和倒第二个点的gap在[gap,2gap]间，而非[0,gap]间
+    if len(path_tbl_sparse) > 1:
+        path_tbl_sparse.pop()  # 这里推出一个，为保证最后一个点和倒第二个点的gap在[gap,2gap]间，而非[0,gap]间
     path_tbl_sparse.append(path_tbl_org[-1])  # 加入最后一个点
     # 角度线性插值
     theta_tbl = np.linspace(float(start_theta_entry.get()), float(end_theta_entry.get()), len(path_tbl_sparse))
@@ -632,7 +664,8 @@ def calBtnCb():
                        "end_theta": float(end_theta_entry.get()),
                        "points_gap": float(points_gap_entry.get()),
                        }
-    path_tbl_config["ControlPoints"] = ControlPoints
+    path_tbl_config["ControlPoints"] = [[cp[0] / CANVAS_WIDTH, cp[1] / CANVAS_HEIGHT] for cp in ControlPoints]
+    path_tbl_config["cp_format"] = "ratio"
     total_s = path_tbl_sparse[-1][6] / 1000.0
     total_t = path_tbl_sparse[-1][7]
     _show_status(f"路径计算完成: {len(path_tbl_sparse)}个路径点, 路程{total_s:.2f}m, 时间{total_t:.2f}s")
@@ -670,9 +703,10 @@ def drawAccBtn():
     """画A-T A-S图"""
     if path_tbl_sparse == []: tk.messagebox.showinfo("提示", "请先计算路径，才能画图");return
     _show_status("加速度图像已打开")
+    data = np.array(path_tbl_sparse)
     # 使用暗色主题适配深色界面
     plt.style.use('dark_background')
-    plt.figure("加速度图像(该点可提供最大切向加速度)", figsize=(12, 6), facecolor=BG_COLOR)
+    plt.figure("加速度图像", figsize=(12, 6), facecolor=BG_COLOR)
     plt.subplot(121)
     plt.gca().set_facecolor(INPUT_BG)
     plt.title("A-T图", fontsize="25")
@@ -681,7 +715,7 @@ def drawAccBtn():
     plt.ylabel("Acc(m/s^2)", fontsize="15")
     plt.yticks(fontsize="15")
     plt.ylim(0, max_acc * 1.2)
-    plt.plot(np.array(path_tbl_sparse)[:, 7], np.array(path_tbl_sparse)[:, 4] / 1000.0, 'b')
+    plt.plot(data[:, 7], data[:, 4] / 1000.0, 'b')
     plt.subplot(122)
     plt.gca().set_facecolor(INPUT_BG)
     plt.title("A-S图", fontsize="25")
@@ -690,7 +724,7 @@ def drawAccBtn():
     plt.ylabel("Acc(m/s^2)", fontsize="15")
     plt.yticks(fontsize="15")
     plt.ylim(0, max_acc * 1.2)
-    plt.plot(np.array(path_tbl_sparse)[:, 6] / 1000.0, np.array(path_tbl_sparse)[:, 4] / 1000.0, 'r')
+    plt.plot(data[:, 6] / 1000.0, data[:, 4] / 1000.0, 'r')
     plt.show()
 
 
@@ -701,8 +735,9 @@ def savePathBtn():
         tk.messagebox.showinfo("提示", "请先计算路径，才能保存")
         return
 
-    if not os.path.isdir('paths'):
-        os.mkdir('paths')  # 若没有paths文件夹，创建之
+    paths_dir = os.path.join(exe_dir(), 'paths')
+    if not os.path.isdir(paths_dir):
+        os.makedirs(paths_dir, exist_ok=True)  # 若没有paths文件夹，创建之
 
     path_name = path_name_entry.get()
     if not path_name:
@@ -742,7 +777,11 @@ def savePathBtn():
 
     # 保存路径数据
     with open(root_dir + path_name + ".txt", 'w') as f:
-        f.write("const float " + path_name + "[][5] = {\n")
+        # 清洗变量名：去除中文字符，确保不以数字开头
+        c_var_name = ''.join(c for c in path_name if c.isascii() and (c.isalnum() or c == '_'))
+        if not c_var_name or c_var_name[0].isdigit():
+            c_var_name = 'path_' + c_var_name
+        f.write("const float " + c_var_name + "[][5] = {\n")
         for point in path_tbl_fin:
             output_format = "{{{:>11.3f}f,{:>11.3f}f,{:>11.3f}f,{:>11.3f}f,{:>8.3f}f}},\n"
             sign = XNegativeCheckVar.get()
@@ -770,7 +809,10 @@ def loadPathBtn():
 
     with open(input_path, 'r') as f:
         config = json.load(f)
-        ControlPoints = config["ControlPoints"]
+        if config.get("cp_format") == "ratio":
+            ControlPoints = [[cp[0] * CANVAS_WIDTH, cp[1] * CANVAS_HEIGHT] for cp in config["ControlPoints"]]
+        else:
+            ControlPoints = config["ControlPoints"]
 
     BSpline = BR_BSpline(K, ControlPoints)  # 更新BSpline
     update_canvas()
@@ -782,6 +824,8 @@ def OnClose():
     if tk.messagebox.askokcancel("退出", "确定要退出?"):
         # 保存配置
         try:
+            # 保存控制点为画布比例（0~1），避免画布尺寸变化导致路径偏移
+            cp_ratio = [[cp[0] / CANVAS_WIDTH, cp[1] / CANVAS_HEIGHT] for cp in ControlPoints]
             config = {
                 "field_path": field_path,
                 "field_size": (float(field_size_x_entry.get()), float(field_size_y_entry.get())),
@@ -792,7 +836,8 @@ def OnClose():
                 "start_theta": float(start_theta_entry.get()),
                 "end_theta": float(end_theta_entry.get()),
                 "points_gap": float(points_gap_entry.get()),
-                "ControlPoints": ControlPoints,
+                "ControlPoints": cp_ratio,
+                "cp_format": "ratio",
                 "canvas_size": [CANVAS_WIDTH, CANVAS_HEIGHT],
             }
             with open(os.path.join(exe_dir(), 'config.json'), 'w') as f:
@@ -830,7 +875,7 @@ def load_config(config_file):
 
     # 场地尺寸
     if "field_size" in config:
-        field_size = config["field_size"]
+        field_size = list(config["field_size"])
         pos_state_lable.configure(text_color='green')
         pos_state.set("X:0 Y:0")
         field_size_x_entry.delete(0, "end")
@@ -840,7 +885,7 @@ def load_config(config_file):
 
     # 底盘尺寸
     if "chassis_size" in config:
-        chassis_size = config["chassis_size"]
+        chassis_size = list(config["chassis_size"])
         chassis_size_x_entry.delete(0, "end")
         chassis_size_y_entry.delete(0, "end")
         chassis_size_x_entry.insert(0, chassis_size[0])
@@ -881,7 +926,12 @@ def load_config(config_file):
 
     # 恢复控制点和B样条
     if "ControlPoints" in config and len(config["ControlPoints"]) >= 2:
-        ControlPoints = config["ControlPoints"]
+        if config.get("cp_format") == "ratio":
+            # 新格式：控制点为画布比例，还原为当前画布像素坐标
+            ControlPoints = [[cp[0] * CANVAS_WIDTH, cp[1] * CANVAS_HEIGHT] for cp in config["ControlPoints"]]
+        else:
+            # 旧格式：控制点为绝对像素坐标（兼容）
+            ControlPoints = config["ControlPoints"]
         if len(ControlPoints) >= K - 1:
             BSpline = BR_BSpline(K, ControlPoints)
             update_canvas()
